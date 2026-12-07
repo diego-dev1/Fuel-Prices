@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Fuel Route Planner</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; font-family: system-ui, Arial, sans-serif; color: #1a1a1a; }
+        #panel { padding: 16px; background: #f4f5f7; border-bottom: 1px solid #ddd; }
+        #panel form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        #panel input { padding: 8px 10px; border: 1px solid #bbb; border-radius: 6px; min-width: 220px; }
+        #panel button { padding: 8px 16px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; cursor: pointer; }
+        #panel button:disabled { background: #94a3b8; cursor: default; }
+        #summary { margin-top: 12px; font-size: 14px; line-height: 1.6; }
+        #summary table { border-collapse: collapse; margin-top: 8px; width: 100%; max-width: 820px; }
+        #summary th, #summary td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #e2e2e2; font-size: 13px; }
+        #summary th { background: #eceef1; }
+        .totals { font-weight: 600; }
+        .error { color: #b91c1c; }
+        #map { height: 70vh; }
+    </style>
+</head>
+<body>
+    <div id="panel">
+        <form id="route-form">
+            <input id="start" placeholder="Start (e.g. New York, NY)" value="New York, NY">
+            <input id="finish" placeholder="Finish (e.g. Chicago, IL)" value="Chicago, IL">
+            <button type="submit" id="submit">Plan route</button>
+        </form>
+        <div id="summary"></div>
+    </div>
+    <div id="map"></div>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        const map = L.map("map").setView([39.5, -98.35], 4);
+        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+            maxZoom: 19,
+            attribution: "&copy; OpenStreetMap contributors"
+        }).addTo(map);
+
+        let layer = L.layerGroup().addTo(map);
+        const form = document.getElementById("route-form");
+        const summary = document.getElementById("summary");
+        const submit = document.getElementById("submit");
+
+        form.addEventListener("submit", async function (event) {
+            event.preventDefault();
+            const start = document.getElementById("start").value.trim();
+            const finish = document.getElementById("finish").value.trim();
+            if (!start || !finish) return;
+
+            submit.disabled = true;
+            summary.innerHTML = "Planning…";
+            layer.clearLayers();
+
+            try {
+                const url = "/api/route/?start=" + encodeURIComponent(start) + "&finish=" + encodeURIComponent(finish);
+                const response = await fetch(url);
+                const data = await response.json();
+                if (!response.ok) {
+                    summary.innerHTML = '<span class="error">' + (data.error || "request failed") + "</span>";
+                    return;
+                }
+                render(data);
+            } catch (err) {
+                summary.innerHTML = '<span class="error">' + err + "</span>";
+            } finally {
+                submit.disabled = false;
+            }
+        });
+
+        function render(data) {
+            const line = data.route.geometry.map(c => [c[1], c[0]]);
+            const path = L.polyline(line, { color: "#2563eb", weight: 5, opacity: 0.8 }).addTo(layer);
+
+            L.marker([data.start.latitude, data.start.longitude]).addTo(layer).bindPopup("Start: " + data.start.query);
+            L.marker([data.finish.latitude, data.finish.longitude]).addTo(layer).bindPopup("Finish: " + data.finish.query);
+
+            data.fuel_stops.forEach(function (stop, i) {
+                L.circleMarker([stop.latitude, stop.longitude], {
+                    radius: 8, color: "#b45309", fillColor: "#f59e0b", fillOpacity: 0.9, weight: 2
+                }).addTo(layer).bindPopup(
+                    "<b>#" + (i + 1) + " " + stop.name + "</b><br>" +
+                    stop.city + ", " + stop.state + "<br>" +
+                    "$" + stop.price_per_gallon + "/gal · " + stop.gallons + " gal · $" + stop.cost
+                );
+            });
+
+            map.fitBounds(path.getBounds(), { padding: [40, 40] });
+
+            let rows = "";
+            data.fuel_stops.forEach(function (stop, i) {
+                rows += "<tr><td>" + (i + 1) + "</td><td>" + stop.name + "</td><td>" + stop.city + ", " + stop.state +
+                    "</td><td>" + stop.distance_from_start_miles + " mi</td><td>$" + stop.price_per_gallon +
+                    "</td><td>" + stop.gallons + "</td><td>$" + stop.cost + "</td></tr>";
+            });
+
+            let html = "<div>Route: <b>" + data.start.query + "</b> → <b>" + data.finish.query + "</b></div>";
+            if (!data.feasible) {
+                html += '<div class="error">' + data.reason + "</div>";
+            }
+            html += '<div class="totals">Distance: ' + data.total_distance_miles + " mi · Fuel: " +
+                data.total_gallons + " gal" + (data.total_cost !== null ? " · Total cost: $" + data.total_cost : "") + "</div>";
+            if (rows) {
+                html += "<table><thead><tr><th>#</th><th>Station</th><th>Location</th><th>From start</th>" +
+                    "<th>Price/gal</th><th>Gallons</th><th>Cost</th></tr></thead><tbody>" + rows + "</tbody></table>";
+            }
+            summary.innerHTML = html;
+        }
+    </script>
+</body>
+</html>
